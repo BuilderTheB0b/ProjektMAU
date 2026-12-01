@@ -26,9 +26,180 @@
 #include "mesh_comm_internal.h"
 #include "evacuation_app.h"
 
+/* Loggserver */
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+#include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+
+
 static const char *TAG = "MESH_TEST";
 
 static uint8_t MESH_ID[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+
+/* Loggserver */
+#define LOG_SERVER_IP "172.20.10.3" // Byt till IP-adressen för datorn som kör Java-loggservern.
+#define LOG_SERVER_PORT 6000
+#define LOG_QUEUE_LENGTH 24
+#define LOG_ROOT_HAS_IP BIT0
+
+typedef struct {
+    char text[160];
+} log_line_t;
+
+static QueueHandle_t log_queue;
+static EventGroupHandle_t log_ip_events;
+static esp_netif_t *log_sta_netif;
+static struct sockaddr_in log_server_address;
+
+static void log_mesh_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
+    (void)base;
+    (void)data;
+
+    xEventGroupClearBits(log_ip_events, LOG_ROOT_HAS_IP);
+    if (id == MESH_EVENT_PARENT_CONNECTED && esp_mesh_is_root()) {
+        esp_err_t err = esp_netif_dhcpc_start(log_sta_netif);
+        if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
+            ESP_LOGW(TAG, "Loggserver: DHCP kunde inte startas: %s", esp_err_to_name(err));
+        }
+    } else {
+        esp_netif_dhcpc_stop(log_sta_netif);
+    }
+}
+
+static void log_ip_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
+    (void)base;
+
+    if (id == IP_EVENT_STA_LOST_IP) {
+        xEventGroupClearBits(log_ip_events, LOG_ROOT_HAS_IP);
+        return;
+    }
+
+    const ip_event_got_ip_t *event = data;
+    if (event->esp_netif == log_sta_netif && esp_mesh_is_root()) {
+        xEventGroupSetBits(log_ip_events, LOG_ROOT_HAS_IP);
+        ESP_LOGI(TAG, "Loggserver: root har IP " IPSTR, IP2STR(&event->ip_info.ip));
+    }
+}
+
+static bool log_root_ready(void) {
+    return esp_mesh_is_root() &&
+           (xEventGroupGetBits(log_ip_events) & LOG_ROOT_HAS_IP) != 0;
+}
+
+static int log_connect(const struct sockaddr_in *server) {
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+        return -1;
+    }
+
+    int nonblocking = 1;
+    if (ioctl(fd, FIONBIO, &nonblocking) == 0) {
+        if (connect(fd, (const struct sockaddr *)server, sizeof(*server)) == 0) {
+            return fd;
+        }
+
+        if (errno == EINPROGRESS) {
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(fd, &writable);
+
+            struct timeval timeout = {.tv_sec = 1, .tv_usec = 0};
+            int socket_error = 0;
+            socklen_t length = sizeof(socket_error);
+            if (select(fd + 1, NULL, &writable, NULL, &timeout) > 0 &&
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) == 0 &&
+                socket_error == 0) {
+                return fd;
+            }
+        }
+    }
+
+    close(fd);
+    return -1;
+}
+
+static bool log_send_line(int fd, const char *text) {
+    size_t remaining = strlen(text);
+    while (remaining > 0) {
+        ssize_t sent = send(fd, text, remaining, 0);
+        if (sent <= 0) {
+            return false;
+        }
+        text += sent;
+        remaining -= (size_t)sent;
+    }
+    return true;
+}
+
+static void log_client_task(void *arg) {
+    (void)arg;
+
+    int fd = -1;
+    for (;;) {
+        log_line_t line;
+        bool has_line = xQueueReceive(log_queue, &line, pdMS_TO_TICKS(1000)) == pdTRUE;
+
+        if (!log_root_ready()) {
+            if (fd >= 0) {
+                close(fd);
+                fd = -1;
+            }
+            continue;
+        }
+        if (!has_line) {
+            continue;
+        }
+
+        if (fd < 0) {
+            fd = log_connect(&log_server_address);
+            if (fd < 0) {
+                ESP_LOGW(TAG, "Loggserver: kunde inte ansluta till %s:%d",
+                         LOG_SERVER_IP, LOG_SERVER_PORT);
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
+            }
+        }
+
+        // Kontrollera root-status igen efter ett eventuellt anslutningsförsök.
+        if (!log_root_ready() || !log_send_line(fd, line.text)) {
+            close(fd);
+            fd = -1;
+        }
+    }
+}
+
+static void log_mesh_message(uint8_t source_node, message_type_t type, size_t payload_size) {
+    if (!log_root_ready()) {
+        return;
+    }
+
+    log_line_t line = {0};
+    const char *event;
+    switch (type) {
+        case MSG_NODE_REGISTER:
+            event = "NODE_REGISTER";
+            break;
+        case MSG_HEARTBEAT:
+            event = "HEARTBEAT";
+            break;
+        case MSG_NODE_STATUS:
+            event = "NODE_STATUS";
+            break;
+        default:
+            return;
+    }
+
+    snprintf(line.text, sizeof(line.text), "root=%u src=%u event=%s payload_len=%u\n",
+             (unsigned)MESH_NODE_ID, (unsigned)source_node, event, (unsigned)payload_size);
+    xQueueSend(log_queue, &line, 0);
+}
+/* LOGGSERVER – slut */
 
 static void wifi_ap_station_leave_handler(void *arg, esp_event_base_t event_base, int32_t event_id,
                                           void *event_data) {
@@ -72,6 +243,10 @@ static void test_message_callback(uint8_t source_node, message_type_t type, cons
 
     ESP_LOGI(TAG, "APP callback: src=%u type=%d payload_len=%u", (unsigned)source_node, (int)type,
              (unsigned)payload_size);
+
+    /* LOGGSERVER – köa mottagna mesh-händelser på rooten */
+    log_mesh_message(source_node, type, payload_size);
+    /* LOGGSERVER – slut */
 }
 void app_main(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
@@ -80,11 +255,30 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED,
                                                wifi_ap_station_leave_handler, NULL));
 
+    /* LOGGSERVER – nätverksinterface och kö för loggrader */
+    ESP_ERROR_CHECK(esp_netif_create_default_wifi_mesh_netifs(&log_sta_netif, NULL));
+    log_ip_events = xEventGroupCreate();
+    log_queue = xQueueCreate(LOG_QUEUE_LENGTH, sizeof(log_line_t));
+    ESP_ERROR_CHECK(log_ip_events != NULL && log_queue != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                               log_ip_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP,
+                                               log_ip_event_handler, NULL));
+    /* LOGGSERVER – slut */
+
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
     ESP_ERROR_CHECK(esp_mesh_init());
+
+    /* LOGGSERVER – starta DHCP när rooten ansluter till routern */
+    ESP_ERROR_CHECK(esp_event_handler_register(MESH_EVENT, MESH_EVENT_PARENT_CONNECTED,
+                                               log_mesh_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(MESH_EVENT, MESH_EVENT_PARENT_DISCONNECTED,
+                                               log_mesh_event_handler, NULL));
+    /* LOGGSERVER – slut */
 
     mesh_cfg_t cfg = MESH_INIT_CONFIG_DEFAULT();
 
@@ -116,10 +310,10 @@ void app_main(void) {
     //ESP_ERROR_CHECK(mesh_comm_register_callback(MSG_ALARM_OFF, test_message_callback, NULL));
     ESP_ERROR_CHECK(mesh_comm_register_callback(MSG_HEARTBEAT, test_message_callback, NULL));
     ESP_ERROR_CHECK(mesh_comm_register_callback(MSG_NODE_STATUS, test_message_callback, NULL));
-   
+
     ESP_ERROR_CHECK(mesh_tasks_init());
     ESP_ERROR_CHECK(mesh_comm_init());
-    
+
     ESP_ERROR_CHECK(evacuation_app_init());
 
     xTaskCreate(mesh_rx_task, "mesh_rx", 4096, NULL, 5, NULL);
@@ -128,9 +322,28 @@ void app_main(void) {
 
     xTaskCreate(mesh_tx_task, "mesh_tx", 4096, NULL, 5, NULL);
 
+    /* LOGGSERVER – starta separat sändartask */
+    log_server_address.sin_family = AF_INET;
+    log_server_address.sin_port = htons(LOG_SERVER_PORT);
+    if (inet_pton(AF_INET, LOG_SERVER_IP, &log_server_address.sin_addr) != 1) {
+        ESP_LOGE(TAG, "Loggserver: ogiltig IPv4-adress: %s", LOG_SERVER_IP);
+    } else if (xTaskCreate(log_client_task, "log_client", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Loggserver: kunde inte starta sändartasken");
+    }
+    /* LOGGSERVER – slut */
+
     while (true) {
         ESP_LOGI(TAG, "Layer=%d Root=%d Connected=%d", esp_mesh_get_layer(), esp_mesh_is_root(),
                  esp_mesh_is_root() || esp_mesh_get_layer() > 0);
+
+        /* LOGGSERVER – skicka en statusrad var femte sekund från rooten */
+        if (log_root_ready()) {
+            log_line_t line = {0};
+            snprintf(line.text, sizeof(line.text), "root=%u event=ROOT_STATUS layer=%d\n",
+                     (unsigned)MESH_NODE_ID, esp_mesh_get_layer());
+            xQueueSend(log_queue, &line, 0);
+        }
+        /* LOGGSERVER – slut */
 
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
