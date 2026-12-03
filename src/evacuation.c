@@ -30,7 +30,7 @@ static const edge_t edges[] = {
 };
 
 // Utgångar hårdkodade i testningssyfte
-static const int exits[] = {3, 2};
+static const int exits[] = {1, 3};
 
 // static const int exits[] = {15,16,17};
 
