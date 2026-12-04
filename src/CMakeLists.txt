@@ -6,6 +6,7 @@ idf_component_register(
         "mesh_comm.c"
         "evacuation.c"
         "evacuation_app.c"
+        "test_client.c"
 
     INCLUDE_DIRS
         "../include"

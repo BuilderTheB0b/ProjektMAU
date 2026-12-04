@@ -25,6 +25,7 @@
 #include "mesh_comm.h"
 #include "mesh_comm_internal.h"
 #include "evacuation_app.h"
+#include "test_client.h"
 
 /* Loggserver */
 #include <errno.h>
@@ -45,6 +46,10 @@ static uint8_t MESH_ID[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
 #define LOG_SERVER_PORT 6000
 #define LOG_QUEUE_LENGTH 24
 #define LOG_ROOT_HAS_IP BIT0
+
+#define TEST_MODE 1
+#define TEST_SERVER_IP "172.20.10.6"
+#define TEST_SERVER_PORT 6001
 
 typedef struct {
     char text[160];
@@ -88,9 +93,24 @@ static void log_ip_event_handler(void *arg, esp_event_base_t base, int32_t id, v
 }
 
 static bool log_root_ready(void) {
-    return esp_mesh_is_root() &&
-           (xEventGroupGetBits(log_ip_events) & LOG_ROOT_HAS_IP) != 0;
+    if (!esp_mesh_is_root() || log_sta_netif == NULL) {
+        return false;
+    }
+
+    esp_netif_ip_info_t ip_info = {0};
+
+    if (!esp_netif_is_netif_up(log_sta_netif)) {
+        return false;
+    }
+
+    if (esp_netif_get_ip_info(log_sta_netif, &ip_info) != ESP_OK) {
+        return false;
+    }
+
+    return ip_info.ip.addr != 0;
 }
+
+
 
 static int log_connect(const struct sockaddr_in *server) {
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -331,6 +351,15 @@ void app_main(void) {
         ESP_LOGE(TAG, "Loggserver: kunde inte starta sändartasken");
     }
     /* LOGGSERVER – slut */
+
+    #if TEST_MODE
+        ESP_LOGI(TAG, "Startar testklient mot %s:%d",
+                TEST_SERVER_IP, TEST_SERVER_PORT);
+
+        ESP_ERROR_CHECK(test_client_start(TEST_SERVER_IP, TEST_SERVER_PORT, log_root_ready));
+    #else
+        ESP_LOGW(TAG, "Testläge är avstängt");
+    #endif
 
     while (true) {
         ESP_LOGI(TAG, "Layer=%d Root=%d Connected=%d", esp_mesh_get_layer(), esp_mesh_is_root(),
