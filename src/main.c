@@ -26,7 +26,7 @@
 #include "mesh_comm_internal.h"
 #include "evacuation_app.h"
 #include "test_client.h"
-
+#include "sensor_module.h"
 /* Loggserver */
 #include <errno.h>
 #include <stdio.h>
@@ -304,7 +304,7 @@ void app_main(void) {
 
     memcpy(cfg.mesh_id.addr, MESH_ID, 6);
 
-    cfg.channel = 6;
+    cfg.channel = 0;
     cfg.mesh_ap.max_connection = 6;
 
     strcpy((char *)cfg.mesh_ap.password, "12345678");
@@ -342,6 +342,11 @@ void app_main(void) {
 
     xTaskCreate(mesh_tx_task, "mesh_tx", 4096, NULL, 5, NULL);
 
+    //sensorer start
+
+     sensor_module_start();
+     getPeople();
+    
     /* LOGGSERVER – starta separat sändartask */
     log_server_address.sin_family = AF_INET;
     log_server_address.sin_port = htons(LOG_SERVER_PORT);
