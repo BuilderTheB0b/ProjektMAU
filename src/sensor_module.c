@@ -13,6 +13,7 @@
 #include "config.h"
 #include "driver/i2c.h"
 #include "VL53L1X_api.h"
+#include "oled.h"
 
 static const char *TAG = "SENSOR_MOD";
 
@@ -39,11 +40,11 @@ static const char *TAG = "SENSOR_MOD";
 #define SCREEN_SDA GPIO_NUM_5
 #define SCREEN_SCL GPIO_NUM_4
 
+oled_handle_t oled = NULL;
+
 static int personCount = 0;
 static portMUX_TYPE count_lock = portMUX_INITIALIZER_UNLOCKED;
 static int detected = 0;
-
-
 
 static const uint8_t zoneCenter[2] = {175, 231};
 
@@ -51,8 +52,6 @@ static int detectionDistance[2] = {
     DEFAULT_DISTANCE, DEFAULT_DISTANCE};
 
 static bool occupied[2] = {false, false};
-
-
 
 static int64_t millis_now(void)
 {
@@ -73,6 +72,24 @@ static void initI2C(void)
 
     ESP_ERROR_CHECK(i2c_driver_install(
         I2C_PORT, I2C_MODE_MASTER, 0, 0, 0));
+
+    i2c_master_bus_handle_t bus = NULL;
+    i2c_master_bus_config_t bus_cfg = {
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = SCREEN_SDA,
+        .scl_io_num = SCREEN_SCL,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
+
+    oled_config_t oled_cfg = {
+        .bus = bus,
+        .i2c_addr = SH1107_I2C_ADDR_DEF,
+        .scl_speed_hz = 400000,
+    };
+    ESP_ERROR_CHECK(oled_new(&oled_cfg, &oled));
 }
 
 static bool initSensor(void)
@@ -279,7 +296,7 @@ static void readZone(int zone)
 
 static int updatePersonCount(void)
 {
-    static int state = 0; 
+    static int state = 0;
     static uint64_t activeTime = 0;
 
     uint64_t now = millis_now();
@@ -334,21 +351,30 @@ static int updatePersonCount(void)
     return current_count;
 }
 
-static void screen_task(void *arg)
+
+   static void screen_task(void *arg)
 {
     (void)arg;
+    while (oled == NULL) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
 
-    gpio_config_t out_cfg = {
-        .pin_bit_mask = (1ULL << SCREEN_SDA) | (1ULL << SCREEN_SCL),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&out_cfg));
+    char line2[32];
+    while (true) {
+        portENTER_CRITICAL(&count_lock);
+        int count = personCount;
+        portEXIT_CRITICAL(&count_lock);
 
-    vTaskDelay(pdMS_TO_TICKS(1000));
+        snprintf(line2, sizeof(line2), "People: %d", count);
+        oled_clear(oled);
+        oled_draw_string(oled, 4, 8, "Node Ready", true);
+        oled_draw_string(oled, 4, 24, line2, true);
+        oled_flush(oled);
+
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
 }
+
 static void sensor_task(void *arg)
 {
     (void)arg;
@@ -381,22 +407,20 @@ static void sensor_task(void *arg)
         readZone(0);
         readZone(1);
 
-       detected = gpio_get_level(PIN_HMMD_IN) ? 1 : 0;
+        detected = gpio_get_level(PIN_HMMD_IN) ? 1 : 0;
         personCount = updatePersonCount();
-  
+
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
-
 
 people_status_t getPeople(void)
 {
     people_status_t status;
 
-  
     status.people = personCount;
-    
-    status.detected = detected; 
+
+    status.detected = detected;
 
     return status;
 }
@@ -404,5 +428,5 @@ people_status_t getPeople(void)
 void sensor_module_start(void)
 {
     xTaskCreate(sensor_task, "sensor_task", 4096, NULL, 5, NULL);
-    //  xTaskCreate(screen_task, "screen_task", 4096, NULL, 5, NULL);
+    xTaskCreate(screen_task, "screen_task", 4096, NULL, 5, NULL);
 }

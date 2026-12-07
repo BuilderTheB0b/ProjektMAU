@@ -10,6 +10,7 @@ idf_component_register(
         "sensor_module.c"
         "VL53L1X_api.c"
         "vl53l1_platform.c"
+        "oled.c"
     INCLUDE_DIRS
         "../include"
       
