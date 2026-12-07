@@ -24,13 +24,14 @@ static const edge_t edges[] = {
     {12,15,4}, {13,16,5}, {14,17,4},
     */
 
-    {1, 2, 8},
-    {1, 3, 10}
+    {1, 2, 5},
+    {1, 3, 8},
+    {2, 3, 10}
 
 };
 
 // Utgångar hårdkodade i testningssyfte
-static const int exits[] = {1, 3};
+static const int exits[] = {2, 3};
 
 // static const int exits[] = {15,16,17};
 

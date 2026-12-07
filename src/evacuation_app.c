@@ -24,10 +24,31 @@ typedef struct {
     bool alarm_active;
 } alarm_event_t;
 
+_Static_assert(EVAC_NUM_NODES >= 2 && EVAC_NUM_NODES <= 33,
+               "Teststatus requires at most 32 node IDs");
+
+static uint32_t test_offline_mask;
+static QueueHandle_t test_status_queue;
 static QueueHandle_t alarm_queue;
+static void (*alarm_callback)(uint8_t node_id, bool active);
+
+void evacuation_app_set_alarm_callback(void (*callback)(uint8_t node_id, bool active))
+{
+    alarm_callback = callback;
+}
+
+static bool test_node_offline(uint8_t node_id)
+{
+    return (test_offline_mask & (UINT32_C(1) << (node_id - 1))) != 0;
+}
 
 static void calculate_route(void)
 {
+    if (test_node_offline(MESH_NODE_ID)) {
+        ESP_LOGW(TAG, "Nod %d | Ingen väg hittades (simulerad offline)", MESH_NODE_ID);
+        return;
+    }
+
     evacuation_result_t result =
         evacuation_calculate_route(
             MESH_NODE_ID,
@@ -51,7 +72,40 @@ static void calculate_route(void)
 static void update_node_state(uint8_t node_id)
 {
     node_states[node_id].status = node_fire[node_id] ? EVAC_NODE_FIRE :
-        (node_online[node_id] ? EVAC_NODE_NORMAL : EVAC_NODE_OFFLINE);
+        (node_online[node_id] && !test_node_offline(node_id) ?
+            EVAC_NODE_NORMAL : EVAC_NODE_OFFLINE);
+}
+
+esp_err_t evacuation_app_set_test_offline_mask(uint32_t mask)
+{
+    const uint32_t valid_mask = UINT32_MAX >> (33 - EVAC_NUM_NODES);
+    if ((mask & ~valid_mask) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (test_status_queue == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return xQueueOverwrite(test_status_queue, &mask) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+static void apply_test_offline_mask(uint32_t mask)
+{
+    uint32_t changed = test_offline_mask ^ mask;
+    if (changed == 0) {
+        return;
+    }
+    test_offline_mask = mask;
+
+    for (int i = 1; i < EVAC_NUM_NODES; ++i) {
+        if ((changed & (UINT32_C(1) << (i - 1))) == 0) {
+            continue;
+        }
+        update_node_state((uint8_t)i);
+        ESP_LOGI(TAG, "Simulerad nodstatus nod %d: %s", i,
+                 test_node_offline((uint8_t)i) ? "OFFLINE" :
+                 (node_online[i] ? "ONLINE" : "Simulering avslutad, verklig status OFFLINE"));
+    }
+    calculate_route();
 }
 
 static void refresh_node_status(void)
@@ -70,7 +124,7 @@ static void refresh_node_status(void)
             node_online[node_id] = online;
             update_node_state(node_id);
             ESP_LOGI(TAG, "Nodstatus nod %u: %s", (unsigned)node_id,
-                     online ? "ONLINE" : "OFFLINE");
+                     online && !test_node_offline(node_id) ? "ONLINE" : "OFFLINE");
             changed = true;
         }
     }
@@ -90,6 +144,10 @@ static void update_alarm(uint8_t node_id, bool active)
     ESP_LOGI(TAG, "Brandstatus nod %u: %s",
              (unsigned)node_id,
              active ? "BRAND" : "NORMAL");
+
+    if (alarm_callback != NULL) {
+        alarm_callback(node_id, active);
+    }
 
     calculate_route();
 }
@@ -182,6 +240,11 @@ static void evacuation_task(void *arg)
     calculate_route();
 
     while (true) {
+        uint32_t mask;
+        if (xQueueReceive(test_status_queue, &mask, 0) == pdTRUE) {
+            apply_test_offline_mask(mask);
+        }
+
         alarm_event_t event;
 
         while (xQueueReceive(alarm_queue, &event, 0) == pdTRUE) {
@@ -246,6 +309,11 @@ esp_err_t evacuation_app_init(void)
     alarm_queue = xQueueCreate(16, sizeof(alarm_event_t));
 
     if (alarm_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    test_status_queue = xQueueCreate(1, sizeof(uint32_t));
+    if (test_status_queue == NULL) {
         return ESP_ERR_NO_MEM;
     }
 
