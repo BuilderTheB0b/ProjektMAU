@@ -21,10 +21,14 @@ static const char *TAG = "SENSOR_MOD";
 #define APP_MSG_ROUTE_UPDATE ((mesh_app_message_type_t)0x0402u)
 #define DEST_NODE_ID 0 // 0 = root node
 
-#define I2C_PORT I2C_NUM_0
+
+
+#define SENSOR_I2C_PORT I2C_NUM_0
+#define OLED_I2C_PORT   I2C_NUM_1
 #define SDA_PIN 21
 #define SCL_PIN 22
 #define SENSOR_ADDRESS 0x52
+
 
 #define CALIBRATION_MARGIN 150
 #define CALIBRATION_SAMPLES 20
@@ -41,6 +45,8 @@ static const char *TAG = "SENSOR_MOD";
 #define SCREEN_SCL GPIO_NUM_4
 
 oled_handle_t oled = NULL;
+ i2c_master_bus_handle_t sensor_bus = NULL;
+static i2c_master_bus_handle_t oled_bus = NULL;
 
 static int personCount = 0;
 static portMUX_TYPE count_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -60,32 +66,28 @@ static int64_t millis_now(void)
 
 static void initI2C(void)
 {
-    i2c_config_t config = {
-        .mode = I2C_MODE_MASTER,
+    i2c_master_bus_config_t sensor_bus_cfg = {
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .i2c_port = SENSOR_I2C_PORT,
         .sda_io_num = SDA_PIN,
         .scl_io_num = SCL_PIN,
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master.clk_speed = 400000};
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    ESP_ERROR_CHECK(i2c_new_master_bus(&sensor_bus_cfg, &sensor_bus));
 
-    ESP_ERROR_CHECK(i2c_param_config(I2C_PORT, &config));
-
-    ESP_ERROR_CHECK(i2c_driver_install(
-        I2C_PORT, I2C_MODE_MASTER, 0, 0, 0));
-
-    i2c_master_bus_handle_t bus = NULL;
-    i2c_master_bus_config_t bus_cfg = {
+    i2c_master_bus_config_t oled_bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
-        .i2c_port = I2C_NUM_0,
+        .i2c_port = OLED_I2C_PORT,
         .sda_io_num = SCREEN_SDA,
         .scl_io_num = SCREEN_SCL,
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
+    ESP_ERROR_CHECK(i2c_new_master_bus(&oled_bus_cfg, &oled_bus));
 
     oled_config_t oled_cfg = {
-        .bus = bus,
+        .bus = oled_bus,
         .i2c_addr = SH1107_I2C_ADDR_DEF,
         .scl_speed_hz = 400000,
     };
