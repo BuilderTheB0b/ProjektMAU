@@ -366,7 +366,7 @@ void app_main(void) {
     //sensorer start
 
      sensor_module_start();
-     getPeople();
+    
     
     /* LOGGSERVER – starta separat sändartask */
     log_server_address.sin_family = AF_INET;
