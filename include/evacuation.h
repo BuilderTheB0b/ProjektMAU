@@ -1,3 +1,4 @@
+
 #ifndef EVACUATION_H
 #define EVACUATION_H
 
@@ -24,6 +25,7 @@ typedef struct {
     int next_node;
     int target_exit;
     float total_cost;
+    uint8_t direction;
 } evacuation_result_t;
 
 evacuation_result_t evacuation_calculate_route(

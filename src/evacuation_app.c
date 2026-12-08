@@ -29,6 +29,7 @@ _Static_assert(EVAC_NUM_NODES >= 2 && EVAC_NUM_NODES <= 33,
 
 static uint32_t test_offline_mask;
 static QueueHandle_t test_status_queue;
+static QueueHandle_t test_people_queue;
 static QueueHandle_t alarm_queue;
 static void (*alarm_callback)(uint8_t node_id, bool active);
 
@@ -42,10 +43,13 @@ static bool test_node_offline(uint8_t node_id)
     return (test_offline_mask & (UINT32_C(1) << (node_id - 1))) != 0;
 }
 
+
 static void calculate_route(void)
 {
     if (test_node_offline(MESH_NODE_ID)) {
-        ESP_LOGW(TAG, "Nod %d | Ingen väg hittades (simulerad offline)", MESH_NODE_ID);
+        ESP_LOGW(TAG,
+                 "Nod %d | Ingen väg hittades (simulerad offline) | Riktning: 255",
+                 MESH_NODE_ID);
         return;
     }
 
@@ -57,17 +61,20 @@ static void calculate_route(void)
 
     if (result.route_found) {
         ESP_LOGI(TAG,
-                 "Nod %d | Nästa nod: %d | Utgång: %d | Kostnad: %.1f",
+                 "Nod %d | Nästa nod: %d | Utgång: %d | Kostnad: %.1f | Riktning: %u",
                  MESH_NODE_ID,
                  result.next_node,
                  result.target_exit,
-                 result.total_cost);
+                 result.total_cost,
+                 (unsigned)result.direction);
     } else {
         ESP_LOGW(TAG,
-                 "Nod %d | Ingen väg hittades",
-                 MESH_NODE_ID);
+                 "Nod %d | Ingen väg hittades | Riktning: %u",
+                 MESH_NODE_ID,
+                 (unsigned)result.direction);
     }
 }
+
 
 static void update_node_state(uint8_t node_id)
 {
@@ -106,6 +113,33 @@ static void apply_test_offline_mask(uint32_t mask)
                  (node_online[i] ? "ONLINE" : "Simulering avslutad, verklig status OFFLINE"));
     }
     calculate_route();
+}
+
+esp_err_t evacuation_app_set_test_people_counts(const uint16_t counts[EVAC_NUM_NODES])
+{
+    if (counts == NULL || counts[0] != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (test_people_queue == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return xQueueOverwrite(test_people_queue, counts) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+static void apply_test_people_counts(const uint16_t counts[EVAC_NUM_NODES])
+{
+    bool changed = false;
+
+    for (int i = 1; i < EVAC_NUM_NODES; ++i) {
+        if (node_states[i].people_count == counts[i]) {
+            continue;
+        }
+        node_states[i].people_count = counts[i];
+        ESP_LOGI(TAG, "Simulerat personantal nod %d: %u", i, (unsigned)counts[i]);
+        changed = true;
+    }
+
+    if (changed) calculate_route();
 }
 
 static void refresh_node_status(void)
@@ -256,6 +290,11 @@ static void evacuation_task(void *arg)
             }
         }
 
+        uint16_t counts[EVAC_NUM_NODES];
+        if (xQueueReceive(test_people_queue, counts, 0) == pdTRUE) {
+            apply_test_people_counts(counts);
+        }
+
         int level = gpio_get_level(BUTTON_PIN);
         TickType_t now = xTaskGetTickCount();
 
@@ -314,6 +353,11 @@ esp_err_t evacuation_app_init(void)
 
     test_status_queue = xQueueCreate(1, sizeof(uint32_t));
     if (test_status_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    test_people_queue = xQueueCreate(1, sizeof(uint16_t) * EVAC_NUM_NODES);
+    if (test_people_queue == NULL) {
         return ESP_ERR_NO_MEM;
     }
 
