@@ -17,6 +17,7 @@
 #define APP_MSG_TEST_ALARM ((mesh_app_message_type_t)0x7F01u)
 #define APP_MSG_TEST_STATUS ((mesh_app_message_type_t)0x7F02u)
 #define TEST_STATUS_SYNC_MS 500
+#define TEST_STATUS_PAYLOAD_SIZE (4 + 2 * MESH_COMM_MAX_NODES)
 
 _Static_assert(MESH_COMM_MAX_NODES <= 32, "Teststatus requires at most 32 nodes");
 
@@ -25,6 +26,12 @@ static struct sockaddr_in server_address;
 static bool (*root_is_ready)(void);
 static bool started;
 static uint32_t root_offline_mask;
+static uint16_t root_people_counts[EVAC_NUM_NODES];
+
+_Static_assert(TEST_STATUS_PAYLOAD_SIZE <= MESH_COMM_MAX_PAYLOAD_SIZE,
+               "Teststatus exceeds payload size");
+_Static_assert(EVAC_NUM_NODES - 1 <= MESH_COMM_MAX_NODES,
+               "Evacuation node IDs exceed mesh capacity");
 static unsigned status_next_node = 1;
 static TickType_t last_status_sync;
 static bool status_sync_now = true;
@@ -110,7 +117,8 @@ static void test_status_receive(uint8_t source_node,
 
     if (esp_mesh_is_root() || source_node == 0 ||
         source_node > MESH_COMM_MAX_NODES || source_node == MESH_NODE_ID ||
-        app_type != APP_MSG_TEST_STATUS || payload == NULL || payload_size != 4) {
+        app_type != APP_MSG_TEST_STATUS || payload == NULL ||
+        (payload_size != 4 && payload_size != TEST_STATUS_PAYLOAD_SIZE)) {
         return;
     }
 
@@ -119,6 +127,19 @@ static void test_status_receive(uint8_t source_node,
     esp_err_t err = evacuation_app_set_test_offline_mask(mask);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Kunde inte köa simulerad nodstatus: %s", esp_err_to_name(err));
+        return;
+    }
+
+    if (payload_size == TEST_STATUS_PAYLOAD_SIZE) {
+        uint16_t counts[EVAC_NUM_NODES] = {0};
+        for (unsigned i = 1; i < EVAC_NUM_NODES; ++i) {
+            size_t offset = 4 + 2 * (i - 1);
+            counts[i] = (uint16_t)payload[offset] | ((uint16_t)payload[offset + 1] << 8);
+        }
+        err = evacuation_app_set_test_people_counts(counts);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Kunde inte köa simulerat personantal: %s", esp_err_to_name(err));
+        }
     }
 }
 
@@ -130,12 +151,18 @@ static void sync_test_status(void) {
     status_sync_now = false;
     last_status_sync = now;
 
-    uint8_t payload[4] = {
+    uint8_t payload[TEST_STATUS_PAYLOAD_SIZE] = {
         (uint8_t)root_offline_mask,
         (uint8_t)(root_offline_mask >> 8),
         (uint8_t)(root_offline_mask >> 16),
         (uint8_t)(root_offline_mask >> 24)
     };
+
+    for (unsigned i = 1; i < EVAC_NUM_NODES; ++i) {
+        size_t offset = 4 + 2 * (i - 1);
+        payload[offset] = (uint8_t)root_people_counts[i];
+        payload[offset + 1] = (uint8_t)(root_people_counts[i] >> 8);
+    }
 
     for (unsigned i = 0; i < MESH_COMM_MAX_NODES; ++i) {
         uint8_t node_id = (uint8_t)status_next_node;
@@ -168,7 +195,48 @@ esp_err_t test_client_register_mesh_callback(void) {
                                            test_status_receive, NULL);
 }
 
+static void handle_people_command(const char *text) {
+    char *end;
+    errno = 0;
+    long node_id = strtol(text, &end, 10);
+    if (*text < '0' || *text > '9' || *end != ';' || errno == ERANGE ||
+        node_id < 1 || node_id > MESH_COMM_MAX_NODES || node_id >= EVAC_NUM_NODES) {
+        ESP_LOGW(TAG, "Ogiltigt nod-ID i personkommando: %s", text);
+        return;
+    }
+
+    const char *count_text = end + 1;
+    errno = 0;
+    long count = strtol(count_text, &end, 10);
+    if (*count_text < '0' || *count_text > '9' || *end != '\0' ||
+        errno == ERANGE || count < 0 || count > UINT16_MAX) {
+        ESP_LOGW(TAG, "Ogiltigt personantal: %s", count_text);
+        return;
+    }
+    if (!root_is_ready()) {
+        ESP_LOGW(TAG, "Testkommando ignoreras: root/IP saknas");
+        return;
+    }
+
+    uint16_t counts[EVAC_NUM_NODES];
+    memcpy(counts, root_people_counts, sizeof(counts));
+    counts[node_id] = (uint16_t)count;
+    esp_err_t err = evacuation_app_set_test_people_counts(counts);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Kunde inte köa personantal: %s", esp_err_to_name(err));
+        return;
+    }
+    memcpy(root_people_counts, counts, sizeof(counts));
+    status_sync_now = true;
+    ESP_LOGI(TAG, "Testpersonantal nod %ld: %ld", node_id, count);
+}
+
 static void handle_command(const char *line) {
+    if (strncmp(line, "PEOPLE_COUNT;", sizeof("PEOPLE_COUNT;") - 1) == 0) {
+        handle_people_command(line + sizeof("PEOPLE_COUNT;") - 1);
+        return;
+    }
+
     bool active;
     bool status_command = false;
     const char *node_text;
@@ -259,6 +327,11 @@ static void test_client_task(void *arg) {
         bool is_root = esp_mesh_is_root();
         if (is_root && !was_root) {
             root_offline_mask = 0;
+            memset(root_people_counts, 0, sizeof(root_people_counts));
+            esp_err_t people_err = evacuation_app_set_test_people_counts(root_people_counts);
+            if (people_err != ESP_OK) {
+                ESP_LOGW(TAG, "Kunde inte återställa testpersonantal: %s", esp_err_to_name(people_err));
+            }
             status_next_node = 1;
             status_sync_now = true;
             esp_err_t err = evacuation_app_set_test_offline_mask(0);

@@ -678,7 +678,7 @@ void mesh_rx_task(void *arg) {
     }
     while (true) {
         data.size = sizeof(msg);
-        ESP_LOGI(TAG_RX, "Waiting for packet...");
+        //ESP_LOGI(TAG_RX, "Waiting for packet...");
 
         esp_err_t err = esp_mesh_recv(&from, &data, portMAX_DELAY, &flag, NULL, 0);
 

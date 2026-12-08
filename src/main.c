@@ -47,6 +47,8 @@ static uint8_t MESH_ID[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
 #define LOG_QUEUE_LENGTH 24
 #define LOG_ROOT_HAS_IP BIT0
 
+
+// Kan sättas till 0 om man vill att den inte ansluter till testserver och fyller terminalen med failade connections
 #define TEST_MODE 1
 #define TEST_SERVER_IP "172.20.10.6"
 #define TEST_SERVER_PORT 6001
