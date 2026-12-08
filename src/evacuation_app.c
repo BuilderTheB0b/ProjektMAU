@@ -44,12 +44,38 @@ static bool test_node_offline(uint8_t node_id)
 }
 
 
+static const char *direction_to_string(evac_direction_t direction)
+{
+    switch (direction) {
+        case EVAC_LEFT:
+            return "Vanster";
+
+        case EVAC_RIGHT:
+            return "Hoger";
+
+        case EVAC_STRAIGHT:
+            return "Rakt fram";
+
+        case EVAC_EXIT:
+            return "Utgang";
+
+        case EVAC_NO_ROUTE:
+            return "Ingen vag";
+
+        default:
+            return "Okand";
+    }
+}
+
+
+
 static void calculate_route(void)
 {
     if (test_node_offline(MESH_NODE_ID)) {
         ESP_LOGW(TAG,
-                 "Nod %d | Ingen väg hittades (simulerad offline) | Riktning: 255",
-                 MESH_NODE_ID);
+                 "Nod %d | Ingen väg hittades (simulerad offline) | Riktning: %s",
+                 MESH_NODE_ID,
+                 direction_to_string(EVAC_NO_ROUTE));
         return;
     }
 
@@ -61,17 +87,17 @@ static void calculate_route(void)
 
     if (result.route_found) {
         ESP_LOGI(TAG,
-                 "Nod %d | Nästa nod: %d | Utgång: %d | Kostnad: %.1f | Riktning: %u",
+                 "Nod %d | Nästa nod: %d | Utgång: %d | Kostnad: %.1f | Riktning: %s",
                  MESH_NODE_ID,
                  result.next_node,
                  result.target_exit,
                  result.total_cost,
-                 (unsigned)result.direction);
+                 direction_to_string(result.direction));
     } else {
         ESP_LOGW(TAG,
-                 "Nod %d | Ingen väg hittades | Riktning: %u",
+                 "Nod %d | Ingen väg hittades | Riktning: %s",
                  MESH_NODE_ID,
-                 (unsigned)result.direction);
+                 direction_to_string(result.direction));
     }
 }
 

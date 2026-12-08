@@ -42,11 +42,13 @@ static const char *TAG = "MESH_TEST";
 static uint8_t MESH_ID[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
 
 /* Loggserver */
-#define LOG_SERVER_IP "172.20.10.3" // Byt till IP-adressen för datorn som kör Java-loggservern.
+#define LOG_SERVER_IP "172.20.10.6" // Byt till IP-adressen för datorn som kör Java-loggservern.
 #define LOG_SERVER_PORT 6000
 #define LOG_QUEUE_LENGTH 24
 #define LOG_ROOT_HAS_IP BIT0
 
+
+// Kan sättas till 0 om man vill att den inte ansluter till testserver och fyller terminalen med failade connections
 #define TEST_MODE 1
 #define TEST_SERVER_IP "172.20.10.6"
 #define TEST_SERVER_PORT 6001
@@ -160,6 +162,9 @@ static bool log_send_line(int fd, const char *text) {
 static void log_client_task(void *arg) {
     (void)arg;
 
+    ESP_LOGI(TAG, "Loggklient startad mot %s:%d",
+         LOG_SERVER_IP, LOG_SERVER_PORT);
+
     int fd = -1;
     for (;;) {
         log_line_t line;
@@ -177,7 +182,15 @@ static void log_client_task(void *arg) {
         }
 
         if (fd < 0) {
+            ESP_LOGI(TAG, "Försöker ansluta till loggservern %s:%d",
+                    LOG_SERVER_IP, LOG_SERVER_PORT);
+
             fd = log_connect(&log_server_address);
+
+            if (fd >= 0) {
+                ESP_LOGI(TAG, "Ansluten till loggservern");
+            }
+            
             if (fd < 0) {
                 ESP_LOGW(TAG, "Loggserver: kunde inte ansluta till %s:%d",
                          LOG_SERVER_IP, LOG_SERVER_PORT);
@@ -235,6 +248,7 @@ static void log_mesh_message(uint8_t source_node, message_type_t type, size_t pa
 static void log_alarm_event(uint8_t node_id, bool active) {
     log_mesh_message(node_id, active ? MSG_ALARM_ON : MSG_ALARM_OFF, 0);
 }
+
 /* LOGGSERVER – slut */
 
 static void wifi_ap_station_leave_handler(void *arg, esp_event_base_t event_base, int32_t event_id,
@@ -366,7 +380,7 @@ void app_main(void) {
     //sensorer start
 
      sensor_module_start();
-    
+     getPeople();
     
     /* LOGGSERVER – starta separat sändartask */
     log_server_address.sin_family = AF_INET;
