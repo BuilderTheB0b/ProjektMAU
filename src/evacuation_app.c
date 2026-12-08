@@ -94,6 +94,41 @@ static void update_alarm(uint8_t node_id, bool active)
     calculate_route();
 }
 
+static void set_local_alarm(bool active)
+{
+    update_alarm(MESH_NODE_ID, active);
+
+    esp_err_t err = mesh_comm_broadcast(
+        active ? MSG_ALARM_ON : MSG_ALARM_OFF,
+        PRIORITY_HIGH,
+        NULL,
+        0,
+        NULL,
+        NULL
+    );
+
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Lokalt larm köat");
+    } else {
+        ESP_LOGE(TAG, "Kunde inte köa larm: %s",
+                 esp_err_to_name(err));
+    }
+}
+
+esp_err_t evacuation_app_set_local_alarm(bool active)
+{
+    if (alarm_queue == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    alarm_event_t event = {
+        .node_id = MESH_NODE_ID,
+        .alarm_active = active
+    };
+
+    return xQueueSend(alarm_queue, &event, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
 static void alarm_receive_callback(
     uint8_t source_node,
     message_type_t type,
@@ -150,7 +185,12 @@ static void evacuation_task(void *arg)
         alarm_event_t event;
 
         while (xQueueReceive(alarm_queue, &event, 0) == pdTRUE) {
-            update_alarm(event.node_id, event.alarm_active);
+            if (event.node_id == MESH_NODE_ID) {
+                local_alarm = event.alarm_active;
+                set_local_alarm(local_alarm);
+            } else {
+                update_alarm(event.node_id, event.alarm_active);
+            }
         }
 
         int level = gpio_get_level(BUTTON_PIN);
@@ -174,23 +214,7 @@ static void evacuation_task(void *arg)
             if (stable_level == 0) {
                 local_alarm = !local_alarm;
 
-                update_alarm(MESH_NODE_ID, local_alarm);
-
-                esp_err_t err = mesh_comm_broadcast(
-                    local_alarm ? MSG_ALARM_ON : MSG_ALARM_OFF,
-                    PRIORITY_HIGH,
-                    NULL,
-                    0,
-                    NULL,
-                    NULL
-                );
-
-                if (err == ESP_OK) {
-                    ESP_LOGI(TAG, "Lokalt larm köat");
-                } else {
-                    ESP_LOGE(TAG, "Kunde inte köa larm: %s",
-                             esp_err_to_name(err));
-                }
+                set_local_alarm(local_alarm);
             }
         }
 

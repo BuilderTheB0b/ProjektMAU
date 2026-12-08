@@ -354,6 +354,9 @@ static esp_err_t send_mesh_broadcast(const mesh_message_t *source_message) {
     esp_err_t result = ESP_OK;
     size_t sent_count = 0;
 
+    ESP_LOGI("MESH_TX", "Broadcast: antal registrerade noder=%u",
+         (unsigned)peer_count);
+
     for (size_t i = 0; i < peer_count; ++i) {
         if (peers[i].node_id == MESH_NODE_ID) {
             continue;
@@ -372,6 +375,11 @@ static esp_err_t send_mesh_broadcast(const mesh_message_t *source_message) {
                             .tos = MESH_TOS_P2P};
 
         err = esp_mesh_send(&destination, &data, MESH_DATA_FROMDS, NULL, 0);
+
+        ESP_LOGI("MESH_TX", "Broadcast ID=%lu till nod %u: %s",
+                (unsigned long)message.message_id,
+                (unsigned)peers[i].node_id,
+                esp_err_to_name(err));        
         if (err != ESP_OK) {
             if (result == ESP_OK) {
                 result = err;
@@ -384,11 +392,12 @@ static esp_err_t send_mesh_broadcast(const mesh_message_t *source_message) {
     }
 
     if (sent_count == 0) {
-        ESP_LOGW("MESH_TX", "Broadcast: inga andra noder kända");
+        ESP_LOGW("MESH_TX", "Broadcast: inga meddelanden skickades");
+        return result == ESP_OK ? ESP_ERR_NOT_FOUND : result;
     }
 
-    return result;
-}
+        return result;
+    }
 
 /**
  * @brief FreeRTOS-uppgift för sändning av mesh-meddelanden.

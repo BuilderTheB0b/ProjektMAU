@@ -6,7 +6,12 @@ idf_component_register(
         "mesh_comm.c"
         "evacuation.c"
         "evacuation_app.c"
-
+        "test_client.c"
+        "sensor_module.c"
+        "VL53L1X_api.c"
+        "vl53l1_platform.c"
+        "oled.c"
     INCLUDE_DIRS
         "../include"
+      
 )
