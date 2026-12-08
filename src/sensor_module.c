@@ -11,9 +11,10 @@
 #include "esp_mesh.h"
 #include "mesh_comm_internal.h"
 #include "config.h"
-#include "driver/i2c.h"
 #include "VL53L1X_api.h"
 #include "oled.h"
+#include "vl53l1_platform.h"
+#include "driver/i2c_master.h"
 
 static const char *TAG = "SENSOR_MOD";
 
@@ -27,7 +28,7 @@ static const char *TAG = "SENSOR_MOD";
 #define OLED_I2C_PORT   I2C_NUM_1
 #define SDA_PIN 21
 #define SCL_PIN 22
-#define SENSOR_ADDRESS 0x52
+#define SENSOR_ADDRESS 0x29
 
 
 #define CALIBRATION_MARGIN 150
@@ -66,6 +67,7 @@ static int64_t millis_now(void)
 
 static void initI2C(void)
 {
+
     i2c_master_bus_config_t sensor_bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port = SENSOR_I2C_PORT,
@@ -76,6 +78,7 @@ static void initI2C(void)
     };
     ESP_ERROR_CHECK(i2c_new_master_bus(&sensor_bus_cfg, &sensor_bus));
 
+   
     i2c_master_bus_config_t oled_bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port = OLED_I2C_PORT,
@@ -92,10 +95,15 @@ static void initI2C(void)
         .scl_speed_hz = 400000,
     };
     ESP_ERROR_CHECK(oled_new(&oled_cfg, &oled));
+
+     vl53l1_platform_set_bus(sensor_bus);
+    
+  
 }
 
 static bool initSensor(void)
 {
+    int8_t status = 0;
     uint8_t bootState = 0;
     uint64_t start = millis_now();
 
@@ -121,29 +129,39 @@ static bool initSensor(void)
 
     while (!bootState)
     {
-        if (VL53L1X_BootState(
-                SENSOR_ADDRESS, &bootState) != 0)
+        status = VL53L1X_BootState(SENSOR_ADDRESS, &bootState);
+        if (status != 0)
         {
+            ESP_LOGE(TAG, "VL53L1X_BootState failed: %d", status);
             return false;
         }
 
         if (millis_now() - start > 1000)
         {
+            ESP_LOGE(TAG, "VL53L1X_BootState timed out (bootState=%u)", bootState);
             return false;
         }
 
         vTaskDelay(1);
     }
 
-    if (VL53L1X_SensorInit(SENSOR_ADDRESS) != 0 ||
-        VL53L1X_SetDistanceMode(SENSOR_ADDRESS, 2) != 0 ||
-        VL53L1X_SetTimingBudgetInMs(SENSOR_ADDRESS, 33) != 0 ||
-        VL53L1X_SetInterMeasurementInMs(SENSOR_ADDRESS, 40) != 0 ||
-        VL53L1X_SetROI(SENSOR_ADDRESS, 8, 16) != 0)
-    {
-        return false;
-    }
 
+   status = VL53L1X_SensorInit(SENSOR_ADDRESS);
+    if (status != 0) { ESP_LOGE(TAG, "SensorInit failed: %d", status); return false; }
+
+    status = VL53L1X_SetDistanceMode(SENSOR_ADDRESS, 2);
+    if (status != 0) { ESP_LOGE(TAG, "SetDistanceMode failed: %d", status); return false; }
+
+    status = VL53L1X_SetTimingBudgetInMs(SENSOR_ADDRESS, 33);
+    if (status != 0) { ESP_LOGE(TAG, "SetTimingBudgetInMs failed: %d", status); return false; }
+
+    status = VL53L1X_SetInterMeasurementInMs(SENSOR_ADDRESS, 40);
+    if (status != 0) { ESP_LOGE(TAG, "SetInterMeasurementInMs failed: %d", status); return false; }
+
+    status = VL53L1X_SetROI(SENSOR_ADDRESS, 8, 16);
+    if (status != 0) { ESP_LOGE(TAG, "SetROI failed: %d", status); return false; }
+
+  
     return true;
 }
 
@@ -363,10 +381,9 @@ static int updatePersonCount(void)
 
     char line2[32];
     while (true) {
-        portENTER_CRITICAL(&count_lock);
+        
         int count = personCount;
-        portEXIT_CRITICAL(&count_lock);
-
+       
         snprintf(line2, sizeof(line2), "People: %d", count);
         oled_clear(oled);
         oled_draw_string(oled, 4, 8, "Node Ready", true);
@@ -412,6 +429,7 @@ static void sensor_task(void *arg)
         detected = gpio_get_level(PIN_HMMD_IN) ? 1 : 0;
         personCount = updatePersonCount();
 
+    printf("People: %d, detected: %d", personCount, detected);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
