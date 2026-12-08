@@ -909,6 +909,20 @@ void mesh_rx_task(void *arg) {
 
             case MSG_HEARTBEAT: {
                 if (esp_mesh_is_root()) {
+                    if (msg.source_node > 0 &&
+                        msg.source_node <= MESH_COMM_MAX_NODES &&
+                        msg.source_node != MESH_NODE_ID) {
+
+                        esp_err_t peer_err =
+                            mesh_comm_register_peer(msg.source_node, from.addr);
+
+                        if (peer_err != ESP_OK) {
+                            ESP_LOGW(TAG_RX, "Kunde inte registrera nod %u via heartbeat: %s",
+                                    (unsigned)msg.source_node,
+                                    esp_err_to_name(peer_err));
+                        }
+                    }
+
                     heartbeat_entry_t *entry = NULL;
                     heartbeat_entry_t *free_entry = NULL;
                     TickType_t now = xTaskGetTickCount();

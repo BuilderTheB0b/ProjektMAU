@@ -1,6 +1,9 @@
 #include "test_client.h"
 #include "evacuation_app.h"
 #include "config.h"
+#include "mesh_comm_internal.h"
+#include "evacuation.h"
+#include "esp_mesh.h"
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -11,10 +14,20 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 
+#define APP_MSG_TEST_ALARM ((mesh_app_message_type_t)0x7F01u)
+#define APP_MSG_TEST_STATUS ((mesh_app_message_type_t)0x7F02u)
+#define TEST_STATUS_SYNC_MS 500
+
+_Static_assert(MESH_COMM_MAX_NODES <= 32, "Teststatus requires at most 32 nodes");
+
 static const char *TAG = "TEST_CLIENT";
 static struct sockaddr_in server_address;
 static bool (*root_is_ready)(void);
 static bool started;
+static uint32_t root_offline_mask;
+static unsigned status_next_node = 1;
+static TickType_t last_status_sync;
+static bool status_sync_now = true;
 
 static int connect_to_server(void) {
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -52,8 +65,112 @@ static int connect_to_server(void) {
     return -1;
 }
 
+static void test_alarm_delivery(uint32_t message_id, uint8_t destination_node,
+                                esp_err_t result, void *context) {
+    (void)context;
+
+    if (result == ESP_OK) {
+        ESP_LOGI(TAG, "ACK för testlarm ID=%lu från nod %u",
+                 (unsigned long)message_id, (unsigned)destination_node);
+    } else {
+        ESP_LOGE(TAG, "Testlarm ID=%lu till nod %u misslyckades: %s",
+                 (unsigned long)message_id, (unsigned)destination_node,
+                 esp_err_to_name(result));
+    }
+}
+
+static void test_alarm_receive(uint8_t source_node,
+                               mesh_app_message_type_t app_type,
+                               const uint8_t *payload, size_t payload_size,
+                               void *context) {
+    (void)context;
+
+    if (esp_mesh_is_root() || source_node == 0 ||
+        source_node > MESH_COMM_MAX_NODES || source_node == MESH_NODE_ID ||
+        app_type != APP_MSG_TEST_ALARM || payload == NULL ||
+        payload_size != 2 || payload[0] != MESH_NODE_ID || payload[1] > 1) {
+        ESP_LOGW(TAG, "Ogiltigt riktat testlarm, ignoreras");
+        return;
+    }
+
+    esp_err_t err = evacuation_app_set_local_alarm(payload[1] == 1);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Testlarm från nod %u köat lokalt: %s",
+                 (unsigned)source_node, payload[1] ? "ON" : "OFF");
+    } else {
+        ESP_LOGE(TAG, "Kunde inte köa mottaget testlarm: %s", esp_err_to_name(err));
+    }
+}
+
+static void test_status_receive(uint8_t source_node,
+                                mesh_app_message_type_t app_type,
+                                const uint8_t *payload, size_t payload_size,
+                                void *context) {
+    (void)context;
+
+    if (esp_mesh_is_root() || source_node == 0 ||
+        source_node > MESH_COMM_MAX_NODES || source_node == MESH_NODE_ID ||
+        app_type != APP_MSG_TEST_STATUS || payload == NULL || payload_size != 4) {
+        return;
+    }
+
+    uint32_t mask = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                    ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+    esp_err_t err = evacuation_app_set_test_offline_mask(mask);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Kunde inte köa simulerad nodstatus: %s", esp_err_to_name(err));
+    }
+}
+
+static void sync_test_status(void) {
+    TickType_t now = xTaskGetTickCount();
+    if (!status_sync_now && now - last_status_sync < pdMS_TO_TICKS(TEST_STATUS_SYNC_MS)) {
+        return;
+    }
+    status_sync_now = false;
+    last_status_sync = now;
+
+    uint8_t payload[4] = {
+        (uint8_t)root_offline_mask,
+        (uint8_t)(root_offline_mask >> 8),
+        (uint8_t)(root_offline_mask >> 16),
+        (uint8_t)(root_offline_mask >> 24)
+    };
+
+    for (unsigned i = 0; i < MESH_COMM_MAX_NODES; ++i) {
+        uint8_t node_id = (uint8_t)status_next_node;
+        status_next_node = status_next_node % MESH_COMM_MAX_NODES + 1;
+        mesh_node_status_t status;
+        uint8_t mac[6];
+        if (node_id == MESH_NODE_ID ||
+            !mesh_comm_get_peer_mac(node_id, mac) ||
+            mesh_comm_get_node_status(node_id, &status) != ESP_OK || !status.online) {
+            continue;
+        }
+        esp_err_t err = mesh_comm_send_app(node_id, APP_MSG_TEST_STATUS,
+                                          PRIORITY_HIGH, payload, sizeof(payload),
+                                          false, NULL, NULL);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Kunde inte köa teststatus till nod %u: %s",
+                     (unsigned)node_id, esp_err_to_name(err));
+        }
+        return;
+    }
+}
+
+esp_err_t test_client_register_mesh_callback(void) {
+    esp_err_t err = mesh_comm_register_app_callback(APP_MSG_TEST_ALARM,
+                                                    test_alarm_receive, NULL);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return mesh_comm_register_app_callback(APP_MSG_TEST_STATUS,
+                                           test_status_receive, NULL);
+}
+
 static void handle_command(const char *line) {
     bool active;
+    bool status_command = false;
     const char *node_text;
 
     if (strncmp(line, "ALARM_ON;", sizeof("ALARM_ON;") - 1) == 0) {
@@ -62,6 +179,14 @@ static void handle_command(const char *line) {
     } else if (strncmp(line, "ALARM_OFF;", sizeof("ALARM_OFF;") - 1) == 0) {
         active = false;
         node_text = line + sizeof("ALARM_OFF;") - 1;
+    } else if (strncmp(line, "NODE_OFFLINE;", sizeof("NODE_OFFLINE;") - 1) == 0) {
+        status_command = true;
+        active = false;
+        node_text = line + sizeof("NODE_OFFLINE;") - 1;
+    } else if (strncmp(line, "NODE_ONLINE;", sizeof("NODE_ONLINE;") - 1) == 0) {
+        status_command = true;
+        active = true;
+        node_text = line + sizeof("NODE_ONLINE;") - 1;
     } else {
         ESP_LOGW(TAG, "Testkommandot stöds inte i detta steg: %s", line);
         return;
@@ -71,13 +196,44 @@ static void handle_command(const char *line) {
     errno = 0;
     long node_id = strtol(node_text, &end, 10);
     if (*node_text < '0' || *node_text > '9' || *end != '\0' ||
-        errno == ERANGE || node_id < 1 || node_id > MESH_COMM_MAX_NODES) {
+        errno == ERANGE || node_id < 1 || node_id > MESH_COMM_MAX_NODES ||
+        node_id >= EVAC_NUM_NODES) {
         ESP_LOGW(TAG, "Ogiltigt nod-ID: %s", node_text);
         return;
     }
 
+    if (!root_is_ready()) {
+        ESP_LOGW(TAG, "Testkommando ignoreras: root/IP saknas");
+        return;
+    }
+
+    if (status_command) {
+        uint32_t bit = UINT32_C(1) << (node_id - 1);
+        uint32_t mask = active ? root_offline_mask & ~bit : root_offline_mask | bit;
+        esp_err_t err = evacuation_app_set_test_offline_mask(mask);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Kunde inte köa teststatus: %s", esp_err_to_name(err));
+            return;
+        }
+        root_offline_mask = mask;
+        status_sync_now = true;
+        ESP_LOGI(TAG, "Teststatus nod %ld: %s", node_id,
+                 active ? "ONLINE (simulering avslutad)" : "OFFLINE");
+        return;
+    }
+
     if (node_id != MESH_NODE_ID) {
-        ESP_LOGW(TAG, "Distribution till nod %ld är inte implementerad ännu", node_id);
+        uint8_t payload[] = {(uint8_t)node_id, active ? 1u : 0u};
+        esp_err_t err = mesh_comm_send_app((uint8_t)node_id, APP_MSG_TEST_ALARM,
+                                          PRIORITY_HIGH, payload, sizeof(payload),
+                                          true, test_alarm_delivery, NULL);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "Testlarm till nod %ld köat: %s",
+                     node_id, active ? "ON" : "OFF");
+        } else {
+            ESP_LOGE(TAG, "Kunde inte köa testlarm till nod %ld: %s",
+                     node_id, esp_err_to_name(err));
+        }
         return;
     }
 
@@ -97,8 +253,21 @@ static void test_client_task(void *arg) {
     char line[128];
     size_t used = 0;
     bool overflow = false;
+    bool was_root = false;
 
     while (true) {
+        bool is_root = esp_mesh_is_root();
+        if (is_root && !was_root) {
+            root_offline_mask = 0;
+            status_next_node = 1;
+            status_sync_now = true;
+            esp_err_t err = evacuation_app_set_test_offline_mask(0);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Kunde inte återställa teststatus: %s", esp_err_to_name(err));
+            }
+        }
+        was_root = is_root;
+
         if (!root_is_ready()) {
             if (fd >= 0) {
                 close(fd);
@@ -108,6 +277,8 @@ static void test_client_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
+
+        sync_test_status();
 
         if (fd < 0) {
             fd = connect_to_server();

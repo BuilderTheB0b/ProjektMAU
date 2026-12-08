@@ -211,13 +211,29 @@ static void log_mesh_message(uint8_t source_node, message_type_t type, size_t pa
         case MSG_NODE_STATUS:
             event = "NODE_STATUS";
             break;
+        case MSG_ALARM_ON:
+            event = "ALARM_ON";
+            break;
+        case MSG_ALARM_OFF:
+            event = "ALARM_OFF";
+            break;
         default:
             return;
     }
 
     snprintf(line.text, sizeof(line.text), "root=%u src=%u event=%s payload_len=%u\n",
              (unsigned)MESH_NODE_ID, (unsigned)source_node, event, (unsigned)payload_size);
-    xQueueSend(log_queue, &line, 0);
+    if (xQueueSend(log_queue, &line, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Loggserver: loggkön är full, src=%u event=%s",
+                 (unsigned)source_node, event);
+    } else if (type == MSG_ALARM_ON || type == MSG_ALARM_OFF) {
+        ESP_LOGI(TAG, "Loggserver: brandhändelse köad, src=%u event=%s",
+                 (unsigned)source_node, event);
+    }
+}
+
+static void log_alarm_event(uint8_t node_id, bool active) {
+    log_mesh_message(node_id, active ? MSG_ALARM_ON : MSG_ALARM_OFF, 0);
 }
 /* LOGGSERVER – slut */
 
@@ -334,7 +350,12 @@ void app_main(void) {
     ESP_ERROR_CHECK(mesh_tasks_init());
     ESP_ERROR_CHECK(mesh_comm_init());
 
+    evacuation_app_set_alarm_callback(log_alarm_event);
     ESP_ERROR_CHECK(evacuation_app_init());
+
+#if TEST_MODE
+    ESP_ERROR_CHECK(test_client_register_mesh_callback());
+#endif
 
     xTaskCreate(mesh_rx_task, "mesh_rx", 4096, NULL, 5, NULL);
 
