@@ -45,7 +45,7 @@ static const char *TAG = "SENSOR_MOD";
 oled_handle_t oled = NULL;
 i2c_master_bus_handle_t sensor_bus = NULL;
 static i2c_master_bus_handle_t oled_bus = NULL;
-
+esp_err_t err;
 static int personCount = 0;
 static portMUX_TYPE count_lock = portMUX_INITIALIZER_UNLOCKED;
 static int detected = 0;
@@ -73,7 +73,12 @@ static void initI2C(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_ERROR_CHECK(i2c_new_master_bus(&sensor_bus_cfg, &sensor_bus));
+    err = (i2c_new_master_bus(&sensor_bus_cfg, &sensor_bus));
+    if (err != ESP_OK)
+    {
+
+        ESP_LOGW("sensor", " not detected (%s)", esp_err_to_name(err));
+    }
 
     i2c_master_bus_config_t oled_bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
@@ -83,14 +88,25 @@ static void initI2C(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_ERROR_CHECK(i2c_new_master_bus(&oled_bus_cfg, &oled_bus));
+    err = (i2c_new_master_bus(&oled_bus_cfg, &oled_bus));
+    if (err != ESP_OK)
+    {
+
+        ESP_LOGW("OLED", "SH1107 not detected (%s)", esp_err_to_name(err));
+    }
 
     oled_config_t oled_cfg = {
         .bus = oled_bus,
         .i2c_addr = SH1107_I2C_ADDR_DEF,
         .scl_speed_hz = 400000,
     };
-    ESP_ERROR_CHECK(oled_new(&oled_cfg, &oled));
+    err = (oled_new(&oled_cfg, &oled));
+
+    if (err != ESP_OK)
+    {
+        oled = NULL;
+        ESP_LOGW("OLED", "SH1107 not detected (%s)", esp_err_to_name(err));
+    }
 
     vl53l1_platform_set_bus(sensor_bus);
 }
@@ -109,7 +125,12 @@ static bool initSensor(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_ERROR_CHECK(gpio_config(&in_cfg));
+    err = (gpio_config(&in_cfg));
+    if (err != ESP_OK)
+    {
+
+        ESP_LOGW("PINS", "PIN not detected (%s)", esp_err_to_name(err));
+    }
 
     // Configure output pin 27
     gpio_config_t out_cfg = {
@@ -119,8 +140,12 @@ static bool initSensor(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_ERROR_CHECK(gpio_config(&out_cfg));
+    err = (gpio_config(&out_cfg));
+    if (err != ESP_OK)
+    {
 
+        ESP_LOGW("PINS", "PIN not detected (%s)", esp_err_to_name(err));
+    }
     while (!bootState)
     {
         status = VL53L1X_BootState(SENSOR_ADDRESS, &bootState);
@@ -397,14 +422,14 @@ static void screen_task(void *arg)
 
         int count = personCount;
 
-        snprintf(line2, sizeof(line2), "People: %d", count);
+        snprintf(line2, sizeof(line2), "People:%d", count);
         oled_clear(oled);
-        
-        oled_draw_string(oled, 4, 20, "Node Ready", true,1);
-        oled_draw_string(oled, 4, 70, line2, true,2);
-        
+
+        oled_draw_string(oled, 4, 20, "Node s Ready", true, 2);
+        oled_draw_string(oled, 4, 70, line2, true, 3);
+
         oled_flush(oled);
-       
+
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }

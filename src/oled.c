@@ -263,15 +263,13 @@ esp_err_t oled_draw_char(oled_handle_t dev, int x, int y, char c, bool on, int s
             int by = row * size + y;
             if (line & (1U << row))
             {
-                oled_set_pixel(dev, bx, by, on);
 
-                for (size_t i = 0; i < size; i++)
+                for (size_t yi = 0; yi < size; yi++)
                 {
-                    oled_set_pixel(dev, bx + size - 1, by, on);
-                    oled_set_pixel(dev, bx, by + size - 1, on);
-                    oled_set_pixel(dev, bx + size - 1, by + size - 1, on);
-
-                    /* code */
+                    for (size_t xi = 0; xi < size; xi++)
+                    {
+                        oled_set_pixel(dev, bx + xi, by + yi, on);
+                    }
                 }
             }
         }
@@ -328,11 +326,17 @@ esp_err_t oled_draw_string(oled_handle_t dev, int x, int y, const char *str, boo
         if (str[i] == '\n')
         {
             cursor_x = x;
-            cursor_y += 9;
+            cursor_y += y;
             continue;
         }
         oled_draw_char(dev, cursor_x, cursor_y, str[i], on, size);
-        cursor_x += 9 + size * size;
+        cursor_x += (6*size);
+        if (120 < cursor_x)
+        {
+            cursor_x = x;
+            cursor_y += 8 * size;
+            continue;
+        }
     }
     return ESP_OK;
 }
