@@ -325,8 +325,8 @@ void app_main(void) {
 
     strcpy((char *)cfg.mesh_ap.password, "12345678");
 
-    strcpy((char *)cfg.router.ssid, "abc");
-    cfg.router.ssid_len = strlen("abc");
+    strcpy((char *)cfg.router.ssid, "ab");
+    cfg.router.ssid_len = strlen("ab");
     strcpy((char *)cfg.router.password, "12345678");
 
     ESP_ERROR_CHECK(esp_mesh_set_config(&cfg));

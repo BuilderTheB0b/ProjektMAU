@@ -28,11 +28,16 @@ esp_err_t oled_del(oled_handle_t dev);
 esp_err_t oled_clear(oled_handle_t dev);
 esp_err_t oled_flush(oled_handle_t dev);
 esp_err_t oled_set_pixel(oled_handle_t dev, int x, int y, bool on);
-esp_err_t oled_draw_char(oled_handle_t dev, int x, int y, char c, bool on);
-esp_err_t oled_draw_string(oled_handle_t dev, int x, int y, const char *str, bool on);
+esp_err_t oled_draw_char(oled_handle_t dev, int x, int y, char c, bool on,int size);
+esp_err_t oled_draw_string(oled_handle_t dev, int x, int y, const char *str, bool on,int size);
 esp_err_t oled_set_contrast(oled_handle_t dev, uint8_t contrast);
 esp_err_t oled_display_on(oled_handle_t dev, bool on);
-
+esp_err_t oled_draw_line(oled_handle_t dev, int x0, int y0, int x1, int y1);
+esp_err_t visaVarning(oled_handle_t dev);
+esp_err_t visaHoger(oled_handle_t dev);
+esp_err_t visaVanster(oled_handle_t dev);
+esp_err_t visaUpp(oled_handle_t dev);
+esp_err_t visaNer(oled_handle_t dev);
 #ifdef __cplusplus
 }
 #endif
