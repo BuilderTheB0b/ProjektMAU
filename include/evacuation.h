@@ -14,6 +14,14 @@ typedef enum {
     EVAC_NODE_OFFLINE
 } evac_node_status_t;
 
+typedef enum {
+    EVAC_LEFT = 0,
+    EVAC_RIGHT = 1,
+    EVAC_STRAIGHT = 2,
+    EVAC_EXIT = 3,
+    EVAC_NO_ROUTE = 255
+} evac_direction_t;
+
 typedef struct {
     evac_node_status_t status;
     uint16_t people_count;
@@ -24,6 +32,7 @@ typedef struct {
     int next_node;
     int target_exit;
     float total_cost;
+    evac_direction_t direction;
 } evacuation_result_t;
 
 evacuation_result_t evacuation_calculate_route(

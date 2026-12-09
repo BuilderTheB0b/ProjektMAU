@@ -8,10 +8,18 @@
 #define NO_NODE (-1)
 #define EPSILON (0.0001f)
 
+// 0 = vänster
+// 1 = höger 
+// 2 = rakt 
+// 3 = Redan en utgång
+// 255 = ingen utgång  
+
 typedef struct {
     uint8_t from;
     uint8_t to;
     uint8_t metres;
+    evac_direction_t direction1;
+    evac_direction_t direction2;
 } edge_t;
 
 static const edge_t edges[] = {
@@ -24,9 +32,9 @@ static const edge_t edges[] = {
     {12,15,4}, {13,16,5}, {14,17,4},
     */
 
-    {1, 2, 5},
-    {1, 3, 8},
-    {2, 3, 10}
+    {1, 2, 5, EVAC_LEFT, EVAC_RIGHT},
+    {1, 3, 8, EVAC_RIGHT, EVAC_STRAIGHT},
+    {2, 3, 10, EVAC_LEFT, EVAC_RIGHT}
 
 };
 
@@ -59,6 +67,26 @@ static void init_topology(void)
     topology_initialized = true;
 }
 
+static evac_direction_t get_direction(int from, int to)
+{
+    if (from == to) return EVAC_EXIT;
+
+    for (size_t i = 0; i < sizeof(edges)/sizeof(edges[0]); ++i) {
+
+        if ((edges[i].from == from && edges[i].to == to) ||
+            (edges[i].to == from && edges[i].from == to)) {
+
+            if (edges[i].from == from) {
+                return edges[i].direction1;
+            } else {
+                return edges[i].direction2;
+            }
+        }
+    }
+
+    return EVAC_NO_ROUTE;
+}
+
 static bool is_blocked(const evac_node_state_t *states, int node)
 {
     return states[node].status == EVAC_NODE_FIRE ||
@@ -73,7 +101,8 @@ evacuation_result_t evacuation_calculate_route(
         .route_found = false,
         .next_node = NO_NODE,
         .target_exit = NO_NODE,
-        .total_cost = INF_COST
+        .total_cost = INF_COST,
+        .direction = EVAC_NO_ROUTE
     };
 
     if (states == NULL ||
@@ -197,6 +226,7 @@ evacuation_result_t evacuation_calculate_route(
     result.next_node = next;
     result.target_exit = best;
     result.total_cost = dist[best];
+    result.direction = get_direction(start_node, next);
 
     return result;
 }
