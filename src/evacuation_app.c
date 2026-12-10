@@ -3,6 +3,7 @@
 #include "evacuation.h"
 #include "mesh_comm.h"
 #include "config.h"
+#include "speaker.h"
 
 #include "esp_log.h"
 #include "driver/gpio.h"
@@ -97,6 +98,7 @@ static void update_alarm(uint8_t node_id, bool active)
 static void set_local_alarm(bool active)
 {
     update_alarm(MESH_NODE_ID, active);
+    speaker_set_alarm(active);
 
     esp_err_t err = mesh_comm_broadcast(
         active ? MSG_ALARM_ON : MSG_ALARM_OFF,
@@ -242,6 +244,8 @@ esp_err_t evacuation_app_init(void)
     if (err != ESP_OK) {
         return err;
     }
+
+    ESP_ERROR_CHECK(speaker_init());
 
     alarm_queue = xQueueCreate(16, sizeof(alarm_event_t));
 

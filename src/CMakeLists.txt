@@ -11,6 +11,7 @@ idf_component_register(
         "VL53L1X_api.c"
         "vl53l1_platform.c"
         "oled.c"
+        "speaker.c"
     INCLUDE_DIRS
         "../include"
       
